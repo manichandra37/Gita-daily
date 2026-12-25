@@ -1,0 +1,51 @@
+server:
+  port: ${PORT:8080}
+  forward-headers-strategy: framework
+  compression:
+    enabled: true
+    mime-types: application/json,text/html,text/css,application/javascript
+
+spring:
+  application:
+    name: gita-daily
+  # Local default. In production set DATABASE_URL (the postgres:// URL Neon gives you) instead.
+  datasource:
+    url: ${JDBC_DATABASE_URL:jdbc:postgresql://localhost:5432/gita}
+    username: ${JDBC_DATABASE_USERNAME:gita}
+    password: ${JDBC_DATABASE_PASSWORD:gita}
+    hikari:
+      maximum-pool-size: 5
+  web:
+    resources:
+      cache:
+        cachecontrol:
+          max-age: 1h
+  jackson:
+    default-property-inclusion: always
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      probes:
+        enabled: true
+
+app:
+  ai:
+    api-key: ${ANTHROPIC_API_KEY:}
+    base-url: ${ANTHROPIC_BASE_URL:}   # only for tests
+    model: ${AI_MODEL:claude-opus-5-5}
+    daily-limit-per-user: ${AI_DAILY_LIMIT_PER_USER:20}
+  push:
+    vapid-public-key: ${VAPID_PUBLIC_KEY:}
+    vapid-private-key: ${VAPID_PRIVATE_KEY:}
+    vapid-subject: ${VAPID_SUBJECT:mailto:admin@example.com}
+    # Runs inside the app every 15 minutes. On a free host that sleeps, the GitHub Action
+    # in .github/workflows/push-cron.yml calls /api/cron/push to wake it and run the same job.
+    scheduler-enabled: ${PUSH_SCHEDULER_ENABLED:true}
+    allow-any-host: ${PUSH_ALLOW_ANY_HOST:false}  # tests only
+  admin-key: ${ADMIN_KEY:}
+  cron-secret: ${CRON_SECRET:}

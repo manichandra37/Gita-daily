@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex"><title>Stats · Gita Daily</title><link rel="stylesheet" href="/styles.css"></head>
+<body><div id="app"><div class="screen admin">
+<h2>Gita Daily stats</h2>
+<p><input id="key" type="password" placeholder="Admin key" autocomplete="off"></p>
+<p><select id="days"><option value="1">Last 24 hours</option><option value="7" selected>Last 7 days</option><option value="30">Last 30 days</option></select>
+<button id="load" class="primary">Load</button></p>
+<div id="out" class="muted">Enter the admin key (the ADMIN_KEY setting on your host).</div>
+</div></div>
+<script>
+"use strict";
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const keyBox = document.getElementById("key");
+keyBox.value = sessionStorage.getItem("gita.admin") || "";
+function table(title, rows) {
+  if (!rows || !rows.length) return `<h3>${esc(title)}</h3><p class="muted">Nothing yet.</p>`;
+  const cols = Object.keys(rows[0]);
+  return `<h3>${esc(title)}</h3><table><tr>${cols.map((c) => `<th>${esc(c)}</th>`).join("")}</tr>` +
+    rows.map((r) => `<tr>${cols.map((c) => `<td>${esc(r[c])}</td>`).join("")}</tr>`).join("") + `</table>`;
+}
+async function load() {
+  const out = document.getElementById("out");
+  sessionStorage.setItem("gita.admin", keyBox.value);
+  out.textContent = "Loading…";
+  const res = await fetch("/api/admin/stats?days=" + document.getElementById("days").value, { headers: { authorization: "Bearer " + keyBox.value } });
+  if (!res.ok) { out.textContent = res.status === 401 ? "Wrong admin key." : "Couldn't load (" + res.status + ")."; return; }
+  const s = await res.json();
+  out.innerHTML = table("Totals", [s.totals]) + table("Events", s.events) + table("Visits by source", s.visitsBySource) +
+    table("Signups by reason", s.signupsByReason) + table("Users by language", s.usersByLanguage) +
+    table("Daily verse opened", s.dailyVerse) + table("Errors by day", s.errorsByDay) + table("Recent errors", s.recentErrors) +
+    table("Events by day", s.eventsByDay);
+}
+document.getElementById("load").onclick = () => load().catch((e) => (document.getElementById("out").textContent = String(e)));
+</script></body></html>

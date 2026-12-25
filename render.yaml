@@ -1,0 +1,25 @@
+# Render Blueprint: in Render, New > Blueprint, pick this repository.
+# Render asks you for the values marked sync: false. Nothing secret is stored in this file.
+services:
+  - type: web
+    name: gita-daily
+    runtime: docker
+    plan: free
+    healthCheckPath: /actuator/health
+    envVars:
+      - key: DATABASE_URL          # the postgres:// connection string from Neon
+        sync: false
+      - key: ANTHROPIC_API_KEY     # from console.anthropic.com
+        sync: false
+      - key: VAPID_PUBLIC_KEY      # make both VAPID keys with the command in README.md
+        sync: false
+      - key: VAPID_PRIVATE_KEY
+        sync: false
+      - key: VAPID_SUBJECT         # mailto: plus an email you read, e.g. mailto:you@example.com
+        sync: false
+      - key: ADMIN_KEY             # any long random text; opens /admin
+        generateValue: true
+      - key: CRON_SECRET           # any long random text; also goes in the GitHub secret of the same name
+        generateValue: true
+      - key: AI_DAILY_LIMIT_PER_USER
+        value: "20"

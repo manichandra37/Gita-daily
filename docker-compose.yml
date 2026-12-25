@@ -1,0 +1,19 @@
+# Local run: docker compose up --build   then open http://localhost:8080
+# Explanations need ANTHROPIC_API_KEY in your shell or a .env file; everything else works without it.
+services:
+  db:
+    image: postgres:16
+    environment: { POSTGRES_DB: gita, POSTGRES_USER: gita, POSTGRES_PASSWORD: gita }
+    ports: ["5432:5432"]
+  app:
+    build: .
+    depends_on: [db]
+    ports: ["8080:8080"]
+    environment:
+      DATABASE_URL: postgres://gita:gita@db:5432/gita?sslmode=disable
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
+      VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
+      ADMIN_KEY: ${ADMIN_KEY:-local-admin}
+      CRON_SECRET: ${CRON_SECRET:-local-cron}
+    restart: on-failure
