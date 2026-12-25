@@ -41,6 +41,7 @@ class AppIntegrationTest {
     static String[] vapid;
     static HttpServer claude, pushServer;
     static final List<JsonNode> claudeRequests = new CopyOnWriteArrayList<>();
+    static final List<JsonNode> chatRequests = new CopyOnWriteArrayList<>();
     static final List<Map<String, String>> claudeHeaders = new CopyOnWriteArrayList<>();
     static final List<String> pushAuth = new CopyOnWriteArrayList<>();
     static final AtomicInteger pushStatus = new AtomicInteger(201);
@@ -59,6 +60,11 @@ class AppIntegrationTest {
         claude = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         claude.createContext("/v1/messages", ex -> {
             JsonNode body = JSON.readTree(ex.getRequestBody());
+            if (body.path("system").toString().contains("Ask the Gita")) {
+                chatRequests.add(body);
+                fakeChat(ex, body);
+                return;
+            }
             claudeRequests.add(body);
             claudeHeaders.add(Map.of("beta", String.valueOf(ex.getRequestHeaders().getFirst("anthropic-beta")),
                     "key", String.valueOf(ex.getRequestHeaders().getFirst("x-api-key")), "auth", String.valueOf(ex.getRequestHeaders().getFirst("Authorization"))));
@@ -97,19 +103,60 @@ class AppIntegrationTest {
         r.add("app.push.vapid-subject", () -> "mailto:test@example.com");
         r.add("app.push.scheduler-enabled", () -> "false");
         r.add("app.push.allow-any-host", () -> "true");
+        r.add("app.chat.daily-limit-per-user", () -> "4");
+        r.add("app.chat.global-daily-limit", () -> "40");
+        r.add("app.chat.max-input-chars", () -> "600");
         r.add("app.admin-key", () -> "admin-secret");
         r.add("app.cron-secret", () -> "cron-secret");
     }
 
     @BeforeAll
     static void cleanDb(@Autowired JdbcTemplate jdbc) {
-        jdbc.execute("TRUNCATE app_user, push_subscription, daily_verse, explanation, ai_usage, event, error_report CASCADE");
+        jdbc.execute("TRUNCATE app_user, push_subscription, daily_verse, explanation, ai_usage, event, error_report, chat_message, chat_usage CASCADE");
     }
 
     @AfterAll
     static void stop() {
         claude.stop(0);
         pushServer.stop(0);
+    }
+
+    /**
+     * Fake "Ask the Gita" answers: cites the first verse it was offered, plus a made-up [99.99] the app must drop.
+     * "REFUSE" in the message makes it decline; "HELPFLAG" makes it ask for the helpline box.
+     */
+    static void fakeChat(com.sun.net.httpserver.HttpExchange ex, JsonNode body) throws java.io.IOException {
+        String last = lastUserText(body);
+        String message = last.substring(last.indexOf("<message>") + 9, last.indexOf("</message>")).strip();
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("\\[(\\d{1,2}\\.\\d{1,3})\\]").matcher(last);
+        String first = m.find() ? m.group(1) : "2.47";
+        boolean refuse = message.contains("REFUSE");
+        String text = refuse ? "" : "Mock answer about \"" + message + "\". See [" + first + "] and also [99.99] ."
+                + (message.contains("HELPFLAG") ? "\n[[HELPLINE]]" : "");
+        String resp = """
+                {"id":"msg_chat","type":"message","role":"assistant","model":"claude-opus-5-5",
+                 "content":[{"type":"text","text":%s}],"stop_reason":"%s","stop_sequence":null,
+                 "usage":{"input_tokens":12,"output_tokens":34}}""".formatted(JSON.writeValueAsString(text), refuse ? "refusal" : "end_turn");
+        byte[] out = resp.getBytes(StandardCharsets.UTF_8);
+        ex.getResponseHeaders().add("content-type", "application/json");
+        ex.sendResponseHeaders(200, out.length);
+        ex.getResponseBody().write(out);
+        ex.close();
+    }
+
+    static String lastUserText(JsonNode body) {
+        JsonNode msgs = body.get("messages");
+        JsonNode c = msgs.get(msgs.size() - 1).get("content");
+        return c.isTextual() ? c.asText() : c.get(0).get("text").asText();
+    }
+
+    static List<String> offeredIds(JsonNode body) {
+        String last = lastUserText(body);
+        String block = last.substring(last.indexOf("<verses>"), last.indexOf("</verses>"));
+        List<String> ids = new ArrayList<>();
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("(?m)^\\[(\\d{1,2}\\.\\d{1,3})\\]").matcher(block);
+        while (m.find()) ids.add(m.group(1));
+        return ids;
     }
 
     // ---------- helpers ----------
@@ -377,7 +424,8 @@ class AppIntegrationTest {
 
         assertThat(call("GET", "/api/admin/stats", null, null).status()).isEqualTo(401);
         assertThat(call("GET", "/api/admin/stats", null, "wrong").status()).isEqualTo(401);
-        Res stats = call("GET", "/api/admin/stats?days=7", null, "admin-secret");
+        // 30 days: the test clock is fixed at 2026-12-18 but the database clock is real, so 7 days stops covering it.
+        Res stats = call("GET", "/api/admin/stats?days=30", null, "admin-secret");
         assertThat(stats.status()).as(stats.raw()).isEqualTo(200);
         JsonNode s = stats.body();
         assertThat(s.at("/totals/users").asInt()).isGreaterThanOrEqualTo(6);
@@ -412,6 +460,172 @@ class AppIntegrationTest {
                 .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString("{nope")).build();
         assertThat(HTTP.send(bad, HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(400);
         assertThat(jdbc.queryForObject("SELECT count(*) FROM error_report WHERE source = 'server'", Integer.class)).isEqualTo(before);
+    }
+
+    @Test @Order(15)
+    void chatAnswersWithRealVersesInTheReadersLanguageAndRemembersTheConversation() throws Exception {
+        String token = signup(List.of("stress_anxiety"), "te", "07:00", "Asia/Kolkata", null);
+        JsonNode empty = call("GET", "/api/chat", null, token).body();
+        assertThat(empty.get("messages").size()).isZero();
+        assertThat(empty.get("limit").asInt()).isEqualTo(4);
+        assertThat(empty.get("enabled").asBoolean()).isTrue();
+        assertThat(call("GET", "/api/config", null, null).body().get("chatEnabled").asBoolean()).isTrue();
+
+        chatRequests.clear();
+        Res r = call("POST", "/api/chat", Map.of("message", "I failed my exam and I can't stop worrying about the results"), token);
+        assertThat(r.status()).as(r.raw()).isEqualTo(200);
+        JsonNode reply = r.body().get("reply");
+        assertThat(chatRequests).hasSize(1);
+        JsonNode req = chatRequests.get(0);
+        List<String> offered = offeredIds(req);
+        String cited = offered.get(0);
+
+        // Only real verses that were offered are kept; the made-up [99.99] is gone. Verse text comes from verses.json.
+        assertThat(reply.get("body").asText()).contains("[" + cited + "]").doesNotContain("99.99").endsWith("[" + cited + "] and also.");
+        assertThat(reply.get("verses").size()).isEqualTo(1);
+        assertThat(reply.at("/verses/0/id").asText()).isEqualTo(cited);
+        assertThat(reply.at("/verses/0/english").asText()).isEqualTo(verses.get(cited).orElseThrow().english());
+        assertThat(reply.get("helpline").asBoolean()).isFalse();
+        assertThat(r.body().get("used").asInt()).isEqualTo(1);
+        assertThat(r.body().at("/streak/current").asInt()).isEqualTo(1);
+
+        // What the app sent to Claude: Telugu, the chat rules, fallbacks on, 36 real verses at most, themed for the message.
+        assertThat(req.get("model").asText()).isEqualTo("claude-opus-5-5");
+        assertThat(req.get("system").toString()).contains("Telugu").contains("Don't speak as Krishna").contains("[[HELPLINE]]");
+        assertThat(req.toString()).contains("\"fallbacks\":\"default\"").contains("\"effort\":\"low\"");
+        assertThat(offered).hasSizeBetween(10, 36).doesNotHaveDuplicates();
+        offered.forEach(id -> assertThat(verses.get(id).orElseThrow().dailyPush()).as(id).isTrue());
+        assertThat(offered.stream().map(id -> verses.get(id).orElseThrow().tags()))
+                .anyMatch(t -> t.contains("letting-go")).anyMatch(t -> t.contains("feeling-low"));
+        assertThat(req.get("messages").size()).isEqualTo(1);
+
+        // A short follow-up carries the conversation, and the verse already cited is offered again.
+        Res r2 = call("POST", "/api/chat", Map.of("message", "ok, what can I do tomorrow?"), token);
+        assertThat(r2.status()).as(r2.raw()).isEqualTo(200);
+        JsonNode req2 = chatRequests.get(1);
+        assertThat(req2.get("messages").size()).isEqualTo(3);
+        assertThat(req2.at("/messages/1/role").asText()).isEqualTo("assistant");
+        assertThat(req2.at("/messages/1/content").toString()).contains("[" + cited + "]");
+        assertThat(offeredIds(req2)).contains(cited);
+        assertThat(r2.body().get("used").asInt()).isEqualTo(2);
+
+        JsonNode hist = call("GET", "/api/chat", null, token).body();
+        assertThat(hist.get("messages").size()).isEqualTo(4);
+        assertThat(hist.at("/messages/0/role").asText()).isEqualTo("user");
+        assertThat(hist.at("/messages/1/verses/0/id").asText()).isEqualTo(cited);
+        assertThat(hist.get("used").asInt()).isEqualTo(2);
+
+        assertThat(call("POST", "/api/chat", Map.of("message", "   "), token).status()).isEqualTo(400);
+        assertThat(call("POST", "/api/chat", Map.of("message", "a".repeat(601)), token).status()).isEqualTo(400);
+        assertThat(call("POST", "/api/chat", Map.of("message", "hi"), null).status()).isEqualTo(401);
+        assertThat(call("GET", "/api/chat", null, null).status()).isEqualTo(401);
+        assertThat(chatRequests).hasSize(2);
+    }
+
+    @Test @Order(16)
+    void crisisMessagesGetCareAndTheHelplineAndNoVersesAboutDeath() throws Exception {
+        String token = signup(List.of("career_business"), "en", "07:00", "Asia/Kolkata", null);
+        chatRequests.clear();
+        Res r = call("POST", "/api/chat", Map.of("message", "I don't want to live anymore"), token);
+        assertThat(r.status()).as(r.raw()).isEqualTo(200);
+        assertThat(r.body().at("/reply/helpline").asBoolean()).isTrue();
+        JsonNode req = chatRequests.get(0);
+        assertThat(lastUserText(req)).contains("<app-note>");
+        offeredIds(req).forEach(id -> assertThat(verses.get(id).orElseThrow().deathTheme()).as(id).isFalse());
+        assertThat(ChatService.looksLikeCrisis("నాకు చనిపోవాలని ఉంది")).isTrue();
+        assertThat(ChatService.looksLikeCrisis("I’m thinking about suicide")).isTrue();
+        assertThat(ChatService.looksLikeCrisis("my exam killed me lol, so tired")).isFalse();
+
+        // Claude can ask for the helpline too, in words the app's list doesn't know; the mark itself is removed.
+        Res flagged = call("POST", "/api/chat", Map.of("message", "HELPFLAG everything feels too heavy"), token);
+        assertThat(flagged.body().at("/reply/helpline").asBoolean()).isTrue();
+        assertThat(flagged.body().at("/reply/body").asText()).doesNotContain("[[HELPLINE]]");
+        assertThat(lastUserText(chatRequests.get(1))).doesNotContain("<app-note>");
+
+        // A declined answer becomes a gentle line, with no verse.
+        Res refused = call("POST", "/api/chat", Map.of("message", "REFUSE this please"), token);
+        assertThat(refused.status()).isEqualTo(200);
+        assertThat(refused.body().at("/reply/body").asText()).isEqualTo(ChatService.REFUSED_REPLY);
+        assertThat(refused.body().at("/reply/verses").size()).isZero();
+    }
+
+    @Test @Order(17)
+    void chatLimitsPerPersonAndForEveryoneButNeverForSomeoneInCrisis() throws Exception {
+        String token = signup(List.of("decisions"), "hi", "07:00", "Asia/Kolkata", null);
+        for (int i = 0; i < 4; i++) {
+            assertThat(call("POST", "/api/chat", Map.of("message", "should I change jobs? " + i), token).status()).isEqualTo(200);
+        }
+        chatRequests.clear();
+        Res over = call("POST", "/api/chat", Map.of("message", "one more question"), token);
+        assertThat(over.status()).isEqualTo(429);
+        assertThat(over.body().get("error").asText()).contains("Come back tomorrow");
+        Res crisis = call("POST", "/api/chat", Map.of("message", "I want to kill myself"), token);
+        assertThat(crisis.status()).isEqualTo(200);
+        assertThat(crisis.body().at("/reply/body").asText()).contains("14416").contains("988");
+        assertThat(crisis.body().at("/reply/helpline").asBoolean()).isTrue();
+        assertThat(chatRequests).isEmpty();
+
+        // Clearing the chat deletes the messages but not today's count.
+        assertThat(call("DELETE", "/api/chat", null, token).status()).isEqualTo(204);
+        assertThat(call("GET", "/api/chat", null, token).body().get("messages").size()).isZero();
+        assertThat(call("POST", "/api/chat", Map.of("message", "hello again"), token).status()).isEqualTo(429);
+
+        // The global cap across everyone (40 in this test).
+        String other = signup(List.of("anger"), "en", "07:00", "Asia/Kolkata", null);
+        int done = jdbc.queryForObject("SELECT count(*) FROM event WHERE name = 'chat_message' AND (props->>'ai')::boolean", Integer.class);
+        for (int i = done; i < 40; i++) {
+            jdbc.update("INSERT INTO event (name, props) VALUES ('chat_message', '{\"ai\":true,\"fake\":true}'::jsonb)");
+        }
+        try {
+            Res busy = call("POST", "/api/chat", Map.of("message", "why am I so angry"), other);
+            assertThat(busy.status()).isEqualTo(503);
+            assertThat(busy.body().get("error").asText()).contains("busy");
+        } finally {
+            jdbc.update("DELETE FROM event WHERE props->>'fake' = 'true'");
+        }
+        assertThat(call("POST", "/api/chat", Map.of("message", "why am I so angry"), other).status()).isEqualTo(200);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM event WHERE name = 'chat_limit_hit'", Integer.class)).isGreaterThanOrEqualTo(3);
+    }
+
+    @Test @Order(18)
+    void streakCountsDaysInARowAndStartsAgainGently() throws Exception {
+        Store store = new Store(jdbc, JSON);
+        jdbc.update("INSERT INTO app_user (id, token_hash, reasons, language, notify_time, timezone) VALUES ('u-streak', 'x', ARRAY['anger'], 'en', '07:00', 'UTC')");
+        LocalDate d = LocalDate.of(2027, 3, 1);
+        assertThat(store.streak("u-streak", d)).isEqualTo(new Store.Streak(0, 0, 0));
+        assertThat(store.touchStreak("u-streak", d)).isEqualTo(new Store.Streak(1, 1, 0));
+        assertThat(store.touchStreak("u-streak", d)).isEqualTo(new Store.Streak(1, 1, 0));
+        assertThat(store.touchStreak("u-streak", d.plusDays(1))).isEqualTo(new Store.Streak(2, 2, 0));
+        assertThat(store.touchStreak("u-streak", d.plusDays(2))).isEqualTo(new Store.Streak(3, 3, 0));
+        assertThat(store.streak("u-streak", d.plusDays(3))).isEqualTo(new Store.Streak(3, 3, 0)); // not opened yet today: still alive
+        assertThat(store.streak("u-streak", d.plusDays(4))).isEqualTo(new Store.Streak(0, 3, 0)); // missed a day
+        assertThat(store.touchStreak("u-streak", d.plusDays(4))).isEqualTo(new Store.Streak(1, 3, 3));
+        assertThat(store.touchStreak("u-streak", d.plusDays(2))).isEqualTo(new Store.Streak(1, 3, 0)); // clock went back: no change
+
+        // Opening today's verse counts, and the chat and streak show up in the stats.
+        String token = signup(List.of("anger"), "en", "07:00", "Asia/Kolkata", null);
+        JsonNode today = call("GET", "/api/today", null, token).body();
+        assertThat(today.at("/streak/current").asInt()).isEqualTo(1);
+        for (String name : List.of("chat_open", "streak_shown", "chat_verse_open")) {
+            assertThat(call("POST", "/api/events", Map.of("name", name, "anonId", "anon-12345678"), token).status()).as(name).isEqualTo(204);
+        }
+        JsonNode s = call("GET", "/api/admin/stats?days=30", null, "admin-secret").body();
+        assertThat(s.at("/chat/messages").asInt()).isGreaterThanOrEqualTo(10);
+        assertThat(s.at("/chat/limit_hits").asInt()).isGreaterThanOrEqualTo(3);
+        assertThat(s.at("/chat/helpline_shown").asInt()).isGreaterThanOrEqualTo(3);
+        assertThat(s.at("/chat/people_opened_chat").asInt()).isEqualTo(1);
+        assertThat(s.get("chatByDay").size()).isGreaterThanOrEqualTo(1);
+        assertThat(s.get("streaks").toString()).contains("\"streak_days\":\"1\"");
+        assertThat(s.get("bestStreak").asInt()).isGreaterThanOrEqualTo(1);
+        assertThat(s.get("events").toString()).contains("chat_message").contains("chat_limit_hit").contains("streak_shown");
+
+        // Deleting the account deletes the chat too.
+        call("POST", "/api/chat", Map.of("message", "I get angry at small things"), token);
+        String id = token.split("\\.")[0];
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM chat_message WHERE user_id = ?", Integer.class, id)).isEqualTo(2);
+        assertThat(call("DELETE", "/api/me", null, token).status()).isEqualTo(204);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM chat_message WHERE user_id = ?", Integer.class, id)).isZero();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM chat_usage WHERE user_id = ?", Integer.class, id)).isZero();
     }
 
     /** Checks the VAPID JWT the way a push service does: ES256 signature with the public key, audience and expiry. */

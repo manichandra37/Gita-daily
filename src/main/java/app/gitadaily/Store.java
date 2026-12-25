@@ -156,6 +156,90 @@ public class Store {
                 ON CONFLICT (user_id, day) DO UPDATE SET count = ai_usage.count + 1""", userId, day);
     }
 
+    // ---------- streak ----------
+
+    /** current = days in a row up to today (0 if they missed a day), best = longest ever, broken = the streak they just lost. */
+    public record Streak(int current, int best, int broken) {}
+
+    /** The streak as it stands on this local day, without counting today as active. */
+    public Streak streak(String userId, LocalDate day) {
+        return jdbc.query("SELECT streak_days, best_streak, last_active_day FROM app_user WHERE id = ?", rs -> {
+            if (!rs.next()) return new Streak(0, 0, 0);
+            LocalDate last = rs.getObject("last_active_day", LocalDate.class);
+            int days = rs.getInt("streak_days");
+            boolean alive = last != null && !last.isBefore(day.minusDays(1));
+            return new Streak(alive ? days : 0, rs.getInt("best_streak"), 0);
+        }, userId);
+    }
+
+    /** Counts this local day as active (opened today's verse or chatted) and returns the new streak. */
+    public Streak touchStreak(String userId, LocalDate day) {
+        return jdbc.query("SELECT streak_days, best_streak, last_active_day FROM app_user WHERE id = ?", rs -> {
+            if (!rs.next()) return new Streak(0, 0, 0);
+            LocalDate last = rs.getObject("last_active_day", LocalDate.class);
+            int days = rs.getInt("streak_days"), best = rs.getInt("best_streak");
+            if (last != null && !last.isBefore(day)) {
+                // Already counted today (or the clock moved back after a time zone change): nothing to do.
+                return new Streak(days, best, 0);
+            }
+            int broken = 0;
+            if (last != null && last.equals(day.minusDays(1))) {
+                days++;
+            } else {
+                if (days > 1) broken = days; // missed a day: start again gently
+                days = 1;
+            }
+            best = Math.max(best, days);
+            jdbc.update("UPDATE app_user SET streak_days = ?, best_streak = ?, last_active_day = ? WHERE id = ?", days, best, day, userId);
+            return new Streak(days, best, broken);
+        }, userId);
+    }
+
+    // ---------- chat ----------
+
+    public record ChatMessage(long id, String role, String body, List<String> verseIds, boolean helpline, Instant createdAt) {}
+
+    private static final RowMapper<ChatMessage> CHAT = (rs, i) -> new ChatMessage(
+            rs.getLong("id"), rs.getString("role"), rs.getString("body"), toList(rs.getArray("verse_ids")),
+            rs.getBoolean("helpline"), rs.getTimestamp("created_at").toInstant());
+
+    /** The last n messages, oldest first. */
+    public List<ChatMessage> chatHistory(String userId, int n) {
+        List<ChatMessage> newestFirst = jdbc.query(
+                "SELECT * FROM chat_message WHERE user_id = ? ORDER BY id DESC LIMIT ?", CHAT, userId, n);
+        List<ChatMessage> out = new ArrayList<>(newestFirst);
+        Collections.reverse(out);
+        return out;
+    }
+
+    public void addChatMessage(String userId, String role, String body, List<String> verseIds, boolean helpline) {
+        jdbc.update("INSERT INTO chat_message (user_id, role, body, verse_ids, helpline) VALUES (?, ?, ?, COALESCE(string_to_array(?, ','), '{}'), ?)",
+                userId, role, body, verseIds.isEmpty() ? null : String.join(",", verseIds), helpline);
+    }
+
+    public void clearChat(String userId) {
+        jdbc.update("DELETE FROM chat_message WHERE user_id = ?", userId);
+    }
+
+    public int chatUsage(String userId, LocalDate day) {
+        return jdbc.queryForList("SELECT count FROM chat_usage WHERE user_id = ? AND day = ?", Integer.class, userId, day)
+                .stream().findFirst().orElse(0);
+    }
+
+    public void addChatUsage(String userId, LocalDate day) {
+        jdbc.update("""
+                INSERT INTO chat_usage (user_id, day, count) VALUES (?, ?, 1)
+                ON CONFLICT (user_id, day) DO UPDATE SET count = chat_usage.count + 1""", userId, day);
+    }
+
+    /** Chat messages answered by the AI in the last 24 hours, across everyone (the global cost cap). */
+    public int chatMessagesLast24h() {
+        Integer n = jdbc.queryForObject(
+                "SELECT count(*) FROM event WHERE name = 'chat_message' AND created_at > now() - interval '24 hours' AND (props->>'ai')::boolean",
+                Integer.class);
+        return n == null ? 0 : n;
+    }
+
     // ---------- analytics + errors ----------
 
     public void event(String name, String anonId, String userId, Map<String, ?> props) {

@@ -39,6 +39,11 @@ app:
     base-url: ${ANTHROPIC_BASE_URL:}   # only for tests
     model: ${AI_MODEL:claude-opus-5-5}
     daily-limit-per-user: ${AI_DAILY_LIMIT_PER_USER:20}
+  chat:
+    model: ${AI_CHAT_MODEL:claude-opus-5-5}
+    daily-limit-per-user: ${CHAT_DAILY_LIMIT_PER_USER:15}   # chat messages per person per day
+    global-daily-limit: ${CHAT_GLOBAL_DAILY_LIMIT:500}      # AI chat answers for everyone in 24 hours (cost cap)
+    max-input-chars: ${CHAT_MAX_INPUT_CHARS:600}
   push:
     vapid-public-key: ${VAPID_PUBLIC_KEY:}
     vapid-private-key: ${VAPID_PRIVATE_KEY:}

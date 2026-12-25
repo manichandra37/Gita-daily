@@ -33,15 +33,28 @@ public class ClaudeExplainer implements Explainer {
                            @Value("${app.ai.base-url}") String baseUrl,
                            @Value("${app.ai.model}") String model) {
         this.model = model;
-        if (apiKey == null || apiKey.isBlank()) {
-            this.client = null;
-        } else {
-            // The key goes in the classic x-api-key header, so the SDK adds no other credential.
-            var b = AnthropicOkHttpClient.builder().apiKey(apiKey).putHeader("x-api-key", apiKey)
-                    .timeout(Duration.ofSeconds(60)).maxRetries(2);
-            if (baseUrl != null && !baseUrl.isBlank()) b.baseUrl(baseUrl);
-            this.client = b.build();
-        }
+        this.client = buildClient(apiKey, baseUrl);
+    }
+
+    /** The Claude API client, or null when no API key is set. Shared by the explanations and the chat. */
+    static AnthropicClient buildClient(String apiKey, String baseUrl) {
+        if (apiKey == null || apiKey.isBlank()) return null;
+        apiKey = apiKey.strip();
+        // The key goes in the classic x-api-key header, so the SDK adds no other credential.
+        var b = AnthropicOkHttpClient.builder().apiKey(apiKey).putHeader("x-api-key", apiKey)
+                .timeout(Duration.ofSeconds(60)).maxRetries(2);
+        if (baseUrl != null && !baseUrl.isBlank()) b.baseUrl(baseUrl);
+        return b.build();
+    }
+
+    /** The text of a reply, or Refused when the model declined. */
+    static String text(BetaMessage msg) {
+        if (msg.stopReason().map(r -> r.toString().equals("refusal")).orElse(false)) throw new Refused();
+        return msg.content().stream()
+                .flatMap(b -> b.text().stream())
+                .map(t -> t.text())
+                .collect(Collectors.joining())
+                .trim();
     }
 
     @Override
@@ -62,12 +75,7 @@ public class ClaudeExplainer implements Explainer {
                 .addBeta(AnthropicBeta.SERVER_SIDE_FALLBACK_2026_07_01)
                 .build();
         BetaMessage msg = client.beta().messages().create(params);
-        if (msg.stopReason().map(r -> r.toString().equals("refusal")).orElse(false)) throw new Refused();
-        String body = msg.content().stream()
-                .flatMap(b -> b.text().stream())
-                .map(t -> t.text())
-                .collect(Collectors.joining())
-                .trim();
+        String body = text(msg);
         if (body.isEmpty()) throw new IllegalStateException("empty explanation");
         return new Result(body, msg.model().toString());
     }

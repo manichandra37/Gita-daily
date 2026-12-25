@@ -63,6 +63,24 @@ public class AdminController {
         out.put("dailyVerse", jdbc.queryForList(
                 "SELECT day::text AS day, count(*) AS chosen, count(opened_at) AS opened FROM daily_verse WHERE day > ("
                         + since + ")::date GROUP BY day ORDER BY day"));
+        out.put("chat", jdbc.queryForMap("""
+                SELECT count(*) FILTER (WHERE name = 'chat_message') AS messages,
+                       count(*) FILTER (WHERE name = 'chat_message' AND (props->>'ai')::boolean) AS ai_answers,
+                       count(DISTINCT user_id) FILTER (WHERE name = 'chat_message') AS people_chatting,
+                       count(*) FILTER (WHERE name = 'chat_message' AND (props->>'helpline')::boolean) AS helpline_shown,
+                       count(*) FILTER (WHERE name = 'chat_message' AND (props->>'verses')::int = 0) AS answers_without_verse,
+                       count(*) FILTER (WHERE name = 'chat_limit_hit') AS limit_hits,
+                       count(DISTINCT coalesce(user_id, anon_id)) FILTER (WHERE name = 'chat_open') AS people_opened_chat
+                FROM event WHERE name IN ('chat_message', 'chat_limit_hit', 'chat_open') AND created_at > %s""".formatted(since)));
+        out.put("chatByDay", jdbc.queryForList(
+                "SELECT created_at::date::text AS day, count(*) AS messages, count(DISTINCT user_id) AS people FROM event "
+                        + "WHERE name = 'chat_message' AND created_at > " + since + " GROUP BY 1 ORDER BY 1"));
+        out.put("streaks", jdbc.queryForList("""
+                SELECT CASE WHEN streak_days >= 30 THEN '30+' WHEN streak_days >= 7 THEN '7-29'
+                            WHEN streak_days >= 3 THEN '3-6' ELSE streak_days::text END AS streak_days,
+                       count(*) AS people
+                FROM app_user WHERE last_active_day >= current_date - 1 GROUP BY 1 ORDER BY min(streak_days)"""));
+        out.put("bestStreak", jdbc.queryForObject("SELECT coalesce(max(best_streak), 0) FROM app_user", Integer.class));
         out.put("errorsByDay", jdbc.queryForList(
                 "SELECT created_at::date::text AS day, source, count(*) AS count FROM error_report WHERE created_at > "
                         + since + " GROUP BY 1, 2 ORDER BY 1, 2"));

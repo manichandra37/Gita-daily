@@ -16,6 +16,7 @@ public class DatabaseUrlPostProcessor implements EnvironmentPostProcessor {
     @Override
     public void postProcessEnvironment(ConfigurableEnvironment env, SpringApplication app) {
         String raw = env.getProperty("DATABASE_URL");
+        if (raw != null) raw = raw.strip();
         if (raw == null || raw.isBlank() || raw.startsWith("jdbc:")) return;
         URI uri = URI.create(raw.replaceFirst("^postgres(ql)?://", "http://"));
         String[] userInfo = uri.getRawUserInfo() == null ? new String[0] : uri.getRawUserInfo().split(":", 2);

@@ -19,7 +19,8 @@ public class ApiController {
     static final Set<String> CLIENT_EVENTS = Set.of(
             "visit", "signup_start", "verse_open", "verse_view", "explain_tap", "explain_shown",
             "push_enabled", "push_denied", "push_open", "install_prompt_shown", "install_accepted",
-            "app_installed", "helpline_click", "share_click", "link_click", "settings_saved");
+            "app_installed", "helpline_click", "share_click", "link_click", "settings_saved", "chat_open", "streak_shown",
+            "chat_verse_open", "chat_cleared");
     private static final Pattern ANON_ID = Pattern.compile("[A-Za-z0-9-]{8,64}");
     private static final Pattern ENDPOINT_HOST = Pattern.compile(
             "(.+\\.)?(googleapis\\.com|push\\.services\\.mozilla\\.com|notify\\.windows\\.com|push\\.apple\\.com)");
@@ -30,10 +31,12 @@ public class ApiController {
     private final DailyService daily;
     private final PushService push;
     private final Explainer explainer;
+    private final ChatService chat;
     private final int aiDailyLimit;
     private final boolean allowAnyPushHost;
 
     public ApiController(Store store, Verses verses, Auth auth, DailyService daily, PushService push, Explainer explainer,
+                         ChatService chat,
                          @Value("${app.ai.daily-limit-per-user}") int aiDailyLimit,
                          @Value("${app.push.allow-any-host}") boolean allowAnyPushHost) {
         this.store = store;
@@ -42,6 +45,7 @@ public class ApiController {
         this.daily = daily;
         this.push = push;
         this.explainer = explainer;
+        this.chat = chat;
         this.aiDailyLimit = aiDailyLimit;
         this.allowAnyPushHost = allowAnyPushHost;
     }
@@ -58,7 +62,8 @@ public class ApiController {
                 "languages", Verses.LANGUAGES,
                 "helpline", Verses.HELPLINE,
                 "vapidPublicKey", push.publicKey(),
-                "aiEnabled", explainer.configured());
+                "aiEnabled", explainer.configured(),
+                "chatEnabled", chat.configured());
     }
 
     public record SignupRequest(List<String> reasons, String language, String notifyTime, String timezone, String source,
@@ -163,6 +168,7 @@ public class ApiController {
         store.markOpened(u.id(), day);
         Map<String, Object> out = new LinkedHashMap<>(view(v));
         out.put("day", day.toString());
+        out.put("streak", streak(store.touchStreak(u.id(), day)));
         return out;
     }
 
@@ -212,6 +218,44 @@ public class ApiController {
         }
     }
 
+    // ---------- "Ask the Gita" chat ----------
+
+    @GetMapping("/chat")
+    public Map<String, Object> chatHistory(@RequestHeader(value = "Authorization", required = false) String authz) {
+        Store.User u = auth.require(authz);
+        List<Map<String, Object>> messages = chat.history(u).stream()
+                .map(m -> chatMessage(m.role(), m.body(), m.verseIds(), m.helpline())).toList();
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("messages", messages);
+        out.put("used", chat.used(u));
+        out.put("limit", chat.dailyLimit());
+        out.put("maxChars", chat.maxChars());
+        out.put("enabled", chat.configured());
+        return out;
+    }
+
+    public record ChatRequest(String message) {}
+
+    @PostMapping("/chat")
+    public Map<String, Object> chatSend(@RequestHeader(value = "Authorization", required = false) String authz,
+                                        @RequestBody ChatRequest req) {
+        Store.User u = auth.require(authz);
+        ChatService.Result r = chat.send(u, req.message());
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("reply", chatMessage("assistant", r.reply().body(),
+                r.reply().verses().stream().map(Verses.Verse::id).toList(), r.reply().helpline()));
+        out.put("used", r.used());
+        out.put("limit", r.limit());
+        out.put("streak", streak(r.streak()));
+        return out;
+    }
+
+    @DeleteMapping("/chat")
+    public ResponseEntity<Void> chatClear(@RequestHeader(value = "Authorization", required = false) String authz) {
+        store.clearChat(auth.require(authz).id());
+        return ResponseEntity.noContent().build();
+    }
+
     // ---------- analytics and crash reports ----------
 
     public record EventRequest(String name, String anonId, Map<String, Object> props) {}
@@ -254,6 +298,19 @@ public class ApiController {
         m.put("tags", v.tags().stream().map(verses::tagLabel).toList());
         m.put("showHelpline", v.showHelpline());
         return m;
+    }
+
+    private Map<String, Object> chatMessage(String role, String body, List<String> verseIds, boolean helpline) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("role", role);
+        m.put("body", body);
+        m.put("verses", verseIds.stream().map(verses::get).flatMap(Optional::stream).map(this::view).toList());
+        m.put("helpline", helpline);
+        return m;
+    }
+
+    private static Map<String, Object> streak(Store.Streak s) {
+        return Map.of("current", s.current(), "best", s.best(), "broken", s.broken());
     }
 
     private Map<String, Object> explanation(Verses.Verse v, String language, String body, boolean cached) {

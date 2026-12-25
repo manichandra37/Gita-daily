@@ -55,3 +55,24 @@ input[type=time], select { font: inherit; padding: 8px 10px; border-radius: 10px
 .admin table { border-collapse: collapse; width: 100%; font-size: .9rem; margin-bottom: 8px; }
 .admin td, .admin th { border-bottom: 1px solid var(--line); padding: 4px 6px; text-align: left; vertical-align: top; }
 .admin input { font: inherit; padding: 8px; width: 100%; border-radius: 10px; border: 1px solid var(--line); }
+.tabs button { max-width: 140px; }
+.streak { display: flex; align-items: center; gap: 12px; background: var(--help); border: 1px solid #F3D3B0; border-radius: 14px; padding: 10px 14px; margin-bottom: 12px; }
+.streak-flame { font-size: 1.6rem; }
+.streak strong { display: block; } .streak span.muted { font-size: .85rem; }
+.ask-cta { width: 100%; margin-top: 14px; background: #fff; border-color: var(--saffron); color: var(--saffron-dark); font-weight: 600; }
+.chat { display: flex; flex-direction: column; min-height: calc(100vh - 52px); padding-bottom: 70px; }
+.chat header p { margin-top: 0; }
+.chat-log { display: flex; flex-direction: column; gap: 10px; flex: 1; }
+.bubble { max-width: 88%; padding: 10px 14px; border-radius: 16px; line-height: 1.55; white-space: pre-line; overflow-wrap: anywhere; }
+.bubble.me { align-self: flex-end; background: var(--saffron); color: #fff; border-bottom-right-radius: 4px; }
+.bubble.guide { align-self: flex-start; background: #fff; border: 1px solid var(--line); border-bottom-left-radius: 4px; }
+.vref { display: inline; padding: 0 6px; border-radius: 8px; font-size: .9em; background: var(--help); border-color: #F3D3B0; color: var(--saffron-dark); font-weight: 600; }
+.verse-mini { display: block; width: 100%; text-align: left; margin-top: 10px; background: var(--cream); white-space: normal; }
+.verse-mini .ref { display: block; margin-bottom: 4px; }
+.verse-mini-text { display: block; font-size: .95rem; line-height: 1.5; }
+.verse-mini-more { display: block; margin-top: 6px; font-size: .85rem; color: var(--saffron-dark); text-decoration: underline; }
+.chat-examples { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+.chat-form { display: flex; gap: 8px; align-items: flex-end; margin-top: 12px; position: sticky; bottom: 60px; background: var(--cream); padding: 8px 0; }
+.chat-form textarea { flex: 1; font: inherit; padding: 10px 12px; border-radius: 14px; border: 1px solid var(--line); resize: none; background: #fff; }
+.chat-foot { margin-top: 4px; } button.link.inline { width: auto; padding: 0; margin-left: 4px; }
+.typing { opacity: .8; }

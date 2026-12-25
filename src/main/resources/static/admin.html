@@ -28,6 +28,8 @@ async function load() {
   const s = await res.json();
   out.innerHTML = table("Totals", [s.totals]) + table("Events", s.events) + table("Visits by source", s.visitsBySource) +
     table("Signups by reason", s.signupsByReason) + table("Users by language", s.usersByLanguage) +
+    table("Ask the Gita chat", [s.chat]) + table("Chat by day", s.chatByDay) +
+    table("Active streaks (people)", s.streaks) + table("Best streak ever", [{ days: s.bestStreak }]) +
     table("Daily verse opened", s.dailyVerse) + table("Errors by day", s.errorsByDay) + table("Recent errors", s.recentErrors) +
     table("Events by day", s.eventsByDay);
 }

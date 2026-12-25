@@ -438,7 +438,7 @@ function notifyStep(time) {
 
 function home(tab) {
   const el = h(`<div class="app"><main></main><nav class="tabs">
-    <button data-tab="today">Today</button><button data-tab="explore">Explore</button><button data-tab="settings">Settings</button></nav></div>`);
+    <button data-tab="today">Today</button><button data-tab="ask">Ask</button><button data-tab="explore">Explore</button><button data-tab="settings">Settings</button></nav></div>`);
   el.querySelectorAll("[data-tab]").forEach((b) => {
     b.classList.toggle("on", b.dataset.tab === tab);
     b.onclick = () => home(b.dataset.tab);
@@ -446,6 +446,7 @@ function home(tab) {
   const main = el.querySelector("main");
   show(el);
   if (tab === "today") today(main);
+  else if (tab === "ask") chat(main);
   else if (tab === "explore") explore(main);
   else settings(main);
 }
@@ -453,7 +454,10 @@ function home(tab) {
 async function today(main) {
   const date = new Date().toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" });
   const el = h(`<div class="screen today"><header class="today-head"><span class="muted">${esc(date)}</span><span class="pill">Read for 1 minute</span></header>
-    <div data-verse><p class="muted">Loading…</p></div></div>`);
+    <div data-streak></div>
+    <div data-verse><p class="muted">Loading…</p></div>
+    <button class="ask-cta" data-ask>Going through something? Ask the Gita</button></div>`);
+  el.querySelector("[data-ask]").onclick = () => home("ask");
   el.append(installButton("Add Gita Daily to your home screen", "install"));
   main.replaceChildren(el);
   try {
@@ -466,12 +470,160 @@ async function today(main) {
       v = await api("/api/today");
       const from = new URLSearchParams(location.search).get("from");
       track("verse_open", { verseId: v.id, via: from || "app" });
+      if (v.streak) showStreak(el.querySelector("[data-streak]"), v.streak);
     }
     el.querySelector("[data-verse]").replaceChildren(verseCard(v));
   } catch (e) {
     reportError(e, "today");
     el.querySelector("[data-verse]").innerHTML = `<p class="error">Couldn't load today's verse. Check your internet and try again.</p>`;
   }
+}
+
+function streakText(s) {
+  if (s.broken > 1 && s.current === 1) return { big: "Day 1", small: "A fresh start. Your best so far: " + s.best + " days." };
+  if (s.current === 1) return { big: "Day 1", small: "Come back tomorrow to start a streak." };
+  const small = s.current >= s.best ? "Your best streak yet." : "Your best: " + s.best + " days.";
+  return { big: s.current + " days in a row", small };
+}
+
+function showStreak(box, s) {
+  if (!s || !s.current) return;
+  const t = streakText(s);
+  box.replaceChildren(h(`<div class="streak"><span class="streak-flame" aria-hidden="true">🔥</span>
+    <div><strong>${esc(t.big)}</strong><span class="muted">${esc(t.small)}</span></div></div>`));
+  track("streak_shown", { current: s.current, best: s.best, broken: s.broken || 0 });
+}
+
+// ---------- "Ask the Gita" chat ----------
+
+const CHAT_EXAMPLES = ["I failed my exam", "I can't stop overthinking", "I keep getting angry at home", "I don't know what to do with my career"];
+
+/** A verse in a sheet, opened from a chat answer, with the usual Explain and Share buttons. */
+function verseSheet(v) {
+  const el = h(`<div class="sheet-backdrop"><div class="sheet" role="dialog" aria-label="Verse">
+    <div class="sheet-head"><strong>Gita ${esc(v.id)}</strong><button class="link" data-close>Close</button></div></div></div>`);
+  el.querySelector(".sheet").append(verseCard(v));
+  el.onclick = (e) => { if (e.target === el) el.remove(); };
+  el.querySelector("[data-close]").onclick = () => el.remove();
+  el.querySelector("[data-explain]").addEventListener("click", () => el.remove());
+  document.body.append(el);
+}
+
+/** Chat text with each [2.47] turned into a tappable verse link. Escaped first, so nothing in it can run. */
+function chatBody(body, versesById) {
+  return esc(body).replace(/\[(\d{1,2}\.\d{1,3})\]/g, (m, id) =>
+    versesById[id] ? `<button class="vref" data-ref="${id}">Gita ${id}</button>` : "");
+}
+
+function chatBubble(m) {
+  if (m.role === "user") return h(`<div class="bubble me">${esc(m.body)}</div>`);
+  const byId = {};
+  (m.verses || []).forEach((v) => (byId[v.id] = v));
+  const el = h(`<div class="bubble guide"><div class="chat-text">${chatBody(m.body, byId)}</div></div>`);
+  for (const v of m.verses || []) {
+    const short = v.english.length > 150 ? v.english.slice(0, v.english.lastIndexOf(" ", 147)) + "…" : v.english;
+    const card = h(`<button class="verse-mini" data-ref="${esc(v.id)}"><span class="ref">Gita ${esc(v.id)} · ${esc(v.chapterTitle)}</span>
+      <span class="verse-mini-text">${esc(short)}</span><span class="verse-mini-more">Read the verse</span></button>`);
+    el.append(card);
+  }
+  el.querySelectorAll("[data-ref]").forEach((b) => (b.onclick = () => {
+    track("chat_verse_open", { verseId: b.dataset.ref });
+    verseSheet(byId[b.dataset.ref]);
+  }));
+  if (m.helpline) el.append(helplineBox());
+  return el;
+}
+
+async function chat(main) {
+  const el = h(`<div class="screen chat">
+    <header><h2>Ask the Gita</h2>
+    <p class="muted">Tell me what's going on. I'll answer with real verses from the Gita, in ${esc(langOf(user.language))}.</p></header>
+    <div class="chat-log" aria-live="polite"><p class="muted">Loading…</p></div>
+    <div class="chat-examples"></div>
+    <form class="chat-form"><textarea rows="2" placeholder="Write what you're going through…" aria-label="Your message"></textarea>
+      <button class="primary" type="submit">Send</button></form>
+    <p class="fine chat-foot"><span data-left></span> AI answers, grounded in real verses. Not therapy or advice.
+      <button class="link inline" type="button" data-clear>Clear chat</button></p>
+  </div>`);
+  main.replaceChildren(el);
+  track("chat_open");
+  const log = el.querySelector(".chat-log");
+  const form = el.querySelector("form");
+  const box = el.querySelector("textarea");
+  const send = form.querySelector("button");
+  const left = el.querySelector("[data-left]");
+  const examples = el.querySelector(".chat-examples");
+  let state = { limit: 15, used: 0, maxChars: 600 };
+  const paintLeft = () => {
+    const n = Math.max(0, state.limit - state.used);
+    left.textContent = n + (n === 1 ? " message" : " messages") + " left today.";
+  };
+  const scrollDown = () => log.lastElementChild && log.lastElementChild.scrollIntoView({ block: "end" });
+
+  try {
+    state = await api("/api/chat");
+  } catch (e) {
+    reportError(e, "chat load");
+    log.innerHTML = `<p class="error">Couldn't load the chat. Check your internet and try again.</p>`;
+    return;
+  }
+  box.maxLength = state.maxChars;
+  paintLeft();
+  log.replaceChildren(...state.messages.map(chatBubble));
+  if (!state.enabled) {
+    log.append(h(`<p class="muted">The chat isn't switched on yet.</p>`));
+    send.disabled = true;
+  }
+  if (!state.messages.length) {
+    examples.replaceChildren(...CHAT_EXAMPLES.map((x) => {
+      const b = h(`<button class="choice" type="button">${esc(x)}</button>`);
+      b.onclick = () => { box.value = x; box.focus(); };
+      return b;
+    }));
+  }
+  scrollDown();
+
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const text = box.value.trim();
+    if (!text || send.disabled) return;
+    examples.replaceChildren();
+    log.append(chatBubble({ role: "user", body: text }));
+    const wait = h(`<div class="bubble guide typing"><span class="muted">Looking in the Gita…</span></div>`);
+    log.append(wait);
+    scrollDown();
+    box.value = "";
+    send.disabled = true;
+    try {
+      const r = await api("/api/chat", { method: "POST", json: { message: text } });
+      wait.replaceWith(chatBubble(r.reply));
+      state.used = r.used;
+      state.limit = r.limit;
+      paintLeft();
+    } catch (err) {
+      wait.replaceWith(h(`<p class="error">${esc(err.message || "Couldn't send. Try again.")}</p>`));
+      if (!(err instanceof ApiError) || err.status >= 500) box.value = text;
+    } finally {
+      send.disabled = false;
+      scrollDown();
+    }
+  };
+  box.onkeydown = (e) => {
+    if (e.key === "Enter" && !e.shiftKey && matchMedia("(pointer: fine)").matches) {
+      e.preventDefault();
+      form.requestSubmit();
+    }
+  };
+  el.querySelector("[data-clear]").onclick = async () => {
+    if (!confirm("Clear this chat? Your messages will be deleted.")) return;
+    try {
+      await api("/api/chat", { method: "DELETE" });
+      track("chat_cleared");
+      chat(main);
+    } catch (err) {
+      reportError(err, "chat clear");
+    }
+  };
 }
 
 function explore(main) {

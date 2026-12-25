@@ -4,7 +4,7 @@ services:
   - type: web
     name: gita-daily
     runtime: docker
-    plan: free
+    plan: starter         # you moved to Starter on Dec 24 so it never sleeps; keep this in step with Render
     healthCheckPath: /actuator/health
     envVars:
       - key: DATABASE_URL          # the postgres:// connection string from Neon

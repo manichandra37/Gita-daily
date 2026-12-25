@@ -42,7 +42,7 @@ public class PushService {
     public PushService(@Value("${app.push.vapid-public-key}") String publicKey,
                        @Value("${app.push.vapid-private-key}") String privateKey,
                        @Value("${app.push.vapid-subject}") String subject) throws GeneralSecurityException {
-        this.publicKey = publicKey;
+        this.publicKey = publicKey == null ? "" : publicKey.strip();
         this.subject = subject;
         this.privateKey = privateKey == null || privateKey.isBlank() ? null : loadPrivateKey(privateKey);
     }
@@ -95,7 +95,7 @@ public class PushService {
     }
 
     static PrivateKey loadPrivateKey(String base64url) throws GeneralSecurityException {
-        BigInteger d = new BigInteger(1, B64D.decode(base64url));
+        BigInteger d = new BigInteger(1, B64D.decode(base64url.strip()));
         return KeyFactory.getInstance("EC").generatePrivate(new ECPrivateKeySpec(d, p256()));
     }
 

@@ -1,5 +1,5 @@
 // Gita Daily service worker: offline shell, today's verse offline, daily push.
-const VERSION = "v1"; // change this when app.js or styles.css change, so phones pick up the new files
+const VERSION = "v2"; // change this when app.js or styles.css change, so phones pick up the new files
 const SHELL = `shell-${VERSION}`;
 const DATA = `data-${VERSION}`;
 

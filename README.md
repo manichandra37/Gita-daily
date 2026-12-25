@@ -11,9 +11,11 @@ It is not therapy and never says it is. Verses about grief or low mood show the 
 | REST API | `ApiController` (signup, today, feed, explain, push, events, errors) |
 | Daily verse pick + daily push job | `DailyService` (runs every 15 min inside the app, and on `POST /api/cron/push`) |
 | Web Push (VAPID, no Firebase) | `PushService`, `static/sw.js` |
+| "Ask the Gita" chat: picks candidate verses by theme, Claude answers in the reader's language citing them as [2.47], only real offered verses are kept | `ChatService`, `ClaudeChat`, `GET/POST/DELETE /api/chat` |
+| Daily streak (days in a row they open today's verse or chat) | `Store.touchStreak`, shown on Today |
 | Claude explanations, cached per verse + language | `ClaudeExplainer` (model `claude-opus-5-5`, low effort, server-side fallback on refusal) |
 | Crash reports + analytics | `event` and `error_report` tables, `GET /api/admin/stats`, page at `/admin` |
-| Database schema | `src/main/resources/db/migration/V1__init.sql` (Flyway runs it on start) |
+| Database schema | `src/main/resources/db/migration/V1__init.sql`, `V2__chat_and_streak.sql` (Flyway runs them on start) |
 | Verses (701, tagged) | `src/main/resources/verses.json` |
 
 ## Run it on your laptop
@@ -41,6 +43,10 @@ mvn test
 | `ADMIN_KEY` | opens `/admin` and `/api/admin/stats` | any long random text (Render can generate it) |
 | `CRON_SECRET` | lets the GitHub Action run the push job | any long random text, same value in Render and GitHub |
 | `AI_DAILY_LIMIT_PER_USER` | new explanations per person per day (cached ones are free), default 20 | optional |
+| `CHAT_DAILY_LIMIT_PER_USER` | chat messages per person per day, default 15 | optional |
+| `CHAT_GLOBAL_DAILY_LIMIT` | AI chat answers for everyone in 24 hours, default 500 (the cost cap) | optional |
+| `CHAT_MAX_INPUT_CHARS` | longest chat message, default 600 | optional |
+| `AI_CHAT_MODEL` | model for the chat, default `claude-opus-5-5` | optional |
 
 ## Deploy (free: Render + Neon + GitHub Actions)
 
@@ -69,6 +75,15 @@ Render's free server sleeps after 15 minutes without visits, and the first visit
 - `signupsByReason`, `usersByLanguage`, `dailyVerse` (chosen vs opened per day)
 - `errorsByDay`, `recentErrors` (crashes in the server, the page and the service worker)
 
-Event names: `visit` (props.ref), `signup_start`, `signup`, `verse_open`, `verse_view`, `explain_tap`, `explain_shown`, `push_enabled`, `push_denied`, `push_open`, `push_sent`, `push_failed`, `install_prompt_shown`, `install_accepted`, `app_installed`, `helpline_click`, `share_click`, `link_click`, `settings_saved`, `account_deleted`.
+Event names: `visit` (props.ref), `signup_start`, `signup`, `verse_open`, `verse_view`, `explain_tap`, `explain_shown`, `push_enabled`, `push_denied`, `push_open`, `push_sent`, `push_failed`, `install_prompt_shown`, `install_accepted`, `app_installed`, `helpline_click`, `share_click`, `link_click`, `settings_saved`, `account_deleted`, `chat_open`, `chat_message` (props.ai, verses, helpline, crisis), `chat_limit_hit` (props.scope), `chat_verse_open`, `chat_cleared`, `streak_shown`.
+
+The stats also have `chat` (messages, people chatting, helpline shown, limit hits), `chatByDay`, `streaks` (people per current streak) and `bestStreak`.
+
+## The chat's safety lines
+
+- It talks about what Krishna teaches; it never speaks as Krishna. Not therapy, and it says so on the screen.
+- Verse text on screen always comes from `verses.json`. Claude only picks verse numbers from a list the server gives it, and any number not on that list is removed.
+- Messages that mention suicide or self-harm (in English, Hindi, Telugu and the other app languages) always get a caring answer and the helpline box (Tele-MANAS 14416, US 988), even over the daily limit or if the AI is down. Claude can also turn the helpline box on for words the list misses.
+- Verses about death are never offered to someone who may be in crisis or who picked "I'm going through a hard time".
 
 Use `https://<your-app>/?ref=instagram` as the Instagram bio link so those visits are counted.
